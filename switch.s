@@ -1,0 +1,641 @@
+; Copyright (c) 2026 mbh-smb2 contributors
+; Super Mario Bros. 2 (USA), PRG0. Assemble directly to an IPS with cl65 -t none.
+
+.setcpu "6502"
+
+.ifndef USE_GAME_HEADS
+    USE_GAME_HEADS = 1
+.endif
+.assert (USE_GAME_HEADS = 0) .or (USE_GAME_HEADS = 1), error, "USE_GAME_HEADS must be 0 or 1"
+
+FrameCounter     = $10
+PlayerState      = $50
+Character        = $8F
+InAir            = $99
+Pose             = $C7
+Pressed          = $F5
+Held             = $F7
+OAM              = $0200
+ObjectScreenX    = $0429
+ObjectScreenY    = $042C
+AreaReady        = $04AE
+Health           = $04C2
+SkyFlashTimer    = $04C6
+FloatTimer       = $04C9
+PickedUp         = $04FB
+Stats            = $0546
+FloatLength      = $0553
+RandomValue      = $05AE
+Palette          = $0637
+MappedBank       = $06F2
+PlayerSize       = $06F6
+WorldSprites     = $06FC
+
+; Cartridge work RAM. Each slot is 0 (alive), $FF (not found), or its
+; position in the revival queue, with 1 being the next to get a heart.
+Team             = $7E80
+FallenCount      = $7E84
+Sleeper          = $7E85
+SavedSprites     = $7E86
+Candidates       = $7E87    ; Up to three undiscovered teammates
+CarryHeight      = $7F00
+
+SelectButton     = $20
+Lifting          = $02
+PlayerBank       = $00
+ObjectBank       = $01
+LevelBank        = $03
+StatsBank        = $05
+FixedBank        = $07
+SleepSprites     = $31
+CarryTable       = $8000     ; ObjectBank
+StatOffsets      = $83C9     ; StatsBank
+StatTable        = $83CD
+ColorTable       = $8429
+LoadCharacterCHR = $FE33
+MapBank          = $FF85
+
+; IPS uses big-endian file offsets, including the 16-byte iNES header.
+.macro ips offset, count
+    .byte .bankbyte(offset)
+    .dbyt .loword(offset), count
+.endmacro
+
+.macro record bank, address, count
+    ips $10 + bank * $4000 + (address & $3FFF), count
+    .org address
+.endmacro
+
+.byte "PATCH"
+
+; Leave the title-card setup intact, but skip drawing, playing music for
+; and waiting for input on the character picker.
+record FixedBank, $E2B5, 3
+    jmp $E2D9
+record FixedBank, $E2E5, 3
+    jmp $E3F3
+record FixedBank, $E425, 3
+    jsr StartWorld
+record FixedBank, $E79A, 3
+    jmp $E425               ; Warp to a new world
+record FixedBank, $F218, 3
+    jmp ResetTeam           ; Checkpoint restart after losing a life
+record FixedBank, $E262, 3
+    jsr CountTeam           ; Level cards must not heal or replace the party
+
+; Size is synchronized with the team, not the delayed shrink/grow animation.
+record PlayerBank, $8A02, 6
+    jsr CheckSelect
+    jmp $8A26
+
+; A charged jump clears Held, which would otherwise retrigger a held Select.
+record PlayerBank, $8CBF, 4
+    jsr ClearJumpInput
+    nop
+
+; Both damage paths already checked invulnerability and branched to the
+; normal death sequence on the last hit. Replace the surviving HP store.
+record PlayerBank, $BACB, 3
+    jsr LoseCharacter
+record ObjectBank, $BA06, 3
+    jsr LoseCharacter
+record FixedBank, $F71A, 3
+    jsr LoseCharacter
+
+; Keep the original pickup animation, one-visit flags, sound and heart drops.
+record ObjectBank, $90A1, 3
+    jmp Recruit
+record ObjectBank, $B7F8, 3
+    jmp Revive
+record ObjectBank, $9BB0, 3
+    jmp DrawObject
+record ObjectBank, $BE55, 3
+    jmp DrawTeam
+
+record FixedBank, $E5D4, 3
+    jsr EnterSubspace
+record FixedBank, $E632, 3
+    jsr LeaveSubarea
+record LevelBank, $949D, 3
+    jsr SpawnSleeper
+
+; Stay in the fixed bank while mapping the character and object tables.
+record FixedBank, $FB36, FixedEnd - StartWorld
+.proc StartWorld
+    jsr ResetTeam
+    jmp $E288
+.endproc
+
+.proc ResetTeam
+    lda #$FF
+    sta Team+1
+    sta Team+2
+    sta Team+3
+    lda #0
+    sta FallenCount
+    sta Character
+    sta Team
+    sta PickedUp
+    sta PickedUp+1
+    lda #$0F
+    sta Health
+    rts
+.endproc
+
+.proc CountTeam
+    ; Original damage routines expect $0F, $1F, $2F or $3F.
+    lda #$FF
+    ldx #3
+count:
+    ldy Team,x
+    bne skip
+    clc
+    adc #$10
+skip:
+    dex
+    bpl count
+    sta Health
+    jmp RefreshPlayer
+.endproc
+
+.proc RefreshPlayer
+    lda #0
+    ldy #$10
+    cpy Health
+    rol                     ; One live member ($0F) uses the small sprite bank.
+    sta PlayerSize
+    jmp LoadCharacterCHR
+.endproc
+
+.proc SleepPalette
+    ; Subspace has no regular enemies. Use sprite palette 3 for the sleeper
+    ; so switching the playable character doesn't recolor the sleeping one.
+    lda #StatsBank
+    jsr MapBank
+    lda Sleeper
+    asl
+    asl
+    tax
+    .repeat 3, color
+        lda ColorTable+1+color,x
+        sta $0321+color
+    .endrepeat
+    lda #LevelBank
+    jmp MapBank
+.endproc
+
+.proc LoseCharacter
+    sta Health
+    txa
+    pha
+    tya
+    pha
+    inc FallenCount
+    lda FallenCount
+    ldx Character
+    sta Team,x
+    lda Health
+    beq done
+    jsr NextCharacter
+done:
+    pla
+    tay
+    pla
+    tax
+    lda Health
+    rts
+.endproc
+
+.proc CheckSelect
+    lda Pressed
+    and #SelectButton
+    beq resume
+    lda AreaReady
+    beq resume
+    lda PlayerState
+    cmp #Lifting + 1
+    bcs resume
+    jmp NextCharacter
+resume:
+    rts
+.endproc
+
+.proc ClearJumpInput
+    lda Held
+    and #SelectButton
+    sta Held
+    lda #0                  ; The jump index also needs the incoming carry.
+    rts
+.endproc
+
+.proc NextCharacter
+    ; IDs run backwards in menu order: Mario 0, Luigi 3, Toad 2, Princess 1.
+    ldx Character
+search:
+    dex
+    bpl check
+    ldx #3
+check:
+    cpx Character
+    beq alone
+    lda Team,x
+    bne search
+    stx Character
+    lda MappedBank
+    pha
+
+    ; The full menu loader would also overwrite live objects' collision data.
+    lda #StatsBank
+    jsr MapBank
+    ldy Character
+    ldx StatOffsets,y
+    ldy #0
+copyStats:
+    lda StatTable,x
+    sta Stats,y
+    inx
+    iny
+    cpy #23
+    bne copyStats
+
+    lda Character
+    asl
+    asl
+    tax
+    ldy #0
+copyColors:
+    lda ColorTable,x
+    sta Palette,y
+    inx
+    iny
+    cpy #4
+    bne copyColors
+
+    ; Only the final carry heights depend on the character. Keep the lift in progress.
+    lda #ObjectBank
+    jsr MapBank
+    ldx Character
+    lda CarryTable,x
+    sta CarryHeight
+    lda CarryTable+8,x
+    sta CarryHeight+7
+    lda CarryTable+4,x
+    sta CarryHeight+14
+    lda CarryTable+12,x
+    sta CarryHeight+21
+    pla                     ; Enemy damage runs in ObjectBank, not PlayerBank.
+    jsr MapBank
+
+    ; The last tick queues the normal sprite palette without flashing the sky.
+    lda SkyFlashTimer
+    bne updateJump
+    inc SkyFlashTimer
+
+updateJump:
+    lda InAir
+    beq setFloat
+    lda Pose
+    cmp #4                  ; Don't leave Luigi's walking pose on another jumper.
+    bcs airborne
+    lda #6
+    sta Pose
+airborne:
+    lda FloatLength
+setFloat:
+    sta FloatTimer
+    jmp RefreshPlayer
+alone:
+    rts
+.endproc
+FixedEnd:
+.assert FixedEnd <= $FE00, error, "Fixed bank overflow"
+
+record LevelBank, $9957, LevelEnd - EnterSubspace
+.proc EnterSubspace
+    lda #$FF
+    sta Sleeper
+    jsr $941D
+    lda Sleeper
+    bmi empty
+    ; Borrow the world-enemy slot for closed-eye versions of the duck poses.
+    lda WorldSprites
+    sta SavedSprites
+    lda #SleepSprites
+    sta WorldSprites
+    jmp SleepPalette
+empty:
+    rts
+.endproc
+
+.proc LeaveSubarea
+    lda WorldSprites
+    cmp #SleepSprites
+    bne loadPalette         ; Jars and empty Subspace visits keep the world bank.
+    lda SavedSprites
+    sta WorldSprites
+loadPalette:
+    jmp $93A4
+.endproc
+
+.proc SpawnSleeper
+    tya
+    pha                     ; Preserve which of the stage's two spots this is.
+    ldy #0
+    ldx #3
+unseen:
+    lda Team,x
+    bpl skip
+    txa
+    sta Candidates,y
+    iny
+skip:
+    dex
+    bne unseen
+    cpy #0
+    bne choose
+
+    ; Once everyone has been discovered, rescue the earliest casualty.
+    ldx #3
+fallen:
+    lda Team,x
+    cmp #1
+    beq found
+    dex
+    bpl fallen
+    pla
+    rts
+
+choose:
+    ; Scale a byte to the candidate count using the high byte of the
+    ; product. Sample the game's RNG without advancing enemy behavior.
+    lda RandomValue
+    eor FrameCounter
+    sta Sleeper
+    ldx #0
+    txa
+    clc
+multiply:
+    adc Sleeper
+    bcc noCarry
+    inx
+    clc
+noCarry:
+    dey
+    bne multiply
+    lda Candidates,x
+    tax
+found:
+    stx Sleeper
+    pla
+    tay
+    ldx $07
+    jmp $98F7
+.endproc
+LevelEnd:
+.assert LevelEnd <= $A000, error, "Level bank overflow"
+
+record ObjectBank, $BEB0, ObjectEnd - Recruit
+.proc Recruit
+    ldx Sleeper
+    lda Team,x
+    bpl returning
+    lda #0
+    sta Team,x
+    jsr CountTeam
+    jmp jingle
+returning:
+    jsr Revive
+jingle:
+    ldx $12
+    jmp $90A7
+.endproc
+
+.proc Revive
+    lda Health
+    beq done
+    lda FallenCount
+    beq done
+    txa
+    pha
+    ldx #3
+shift:
+    lda Team,x
+    bmi skip
+    beq skip
+    dec Team,x
+skip:
+    dex
+    bpl shift
+    dec FallenCount
+    jsr CountTeam
+    pla
+    tax
+done:
+    rts
+.endproc
+
+ObjectEnd:
+.assert ObjectEnd <= $C000, error, "Object bank overflow"
+
+record ObjectBank, $9EC0, DrawEnd - ReservePortrait
+ReservePortrait: .byte $B8, $48, $44, $40  ; Mario, Princess, Toad, Luigi
+ActivePortrait = $3C                       ; Follows the current player CHR bank.
+EmptySlot = $5E
+
+.proc DrawTeam
+    Inset = 16
+    lda Health
+    beq done                ; Hearts cannot revive anyone after the last hit.
+    lda #(Inset - 1)        ; NES sprites appear one scanline below their OAM Y.
+    sta $00
+    ldy #0
+    ldx #0                  ; Always start at Mario, independent of selection.
+member:
+    lda Team,x
+    bmi next                ; Leave the slot blank until this character is rescued.
+    ; Allocate two adjacent unused sprites after the objects have rendered.
+    ; Large bosses also use the tail of OAM, so it cannot be reserved.
+seek:
+    lda OAM,y
+    cmp #$F8
+    bne advance
+    lda OAM+4,y
+    cmp #$F8
+    beq draw
+advance:
+    tya
+    clc
+    adc #8
+    tay
+    bne seek
+    jmp done
+draw:
+    lda #2
+    sta OAM+2,y
+    sta OAM+6,y
+    lda Team,x
+    bne empty
+    cpx Character
+    bne reserve
+    lda #0
+    sta OAM+2,y
+    sta OAM+6,y
+    lda #ActivePortrait
+    bne pair
+reserve:
+    lda ReservePortrait,x
+pair:
+    sta OAM+1,y
+    clc
+    adc #2
+    bne right
+empty:
+    lda #$42                ; Mirror the ring's left half in palette 2.
+    sta OAM+6,y
+    lda #EmptySlot
+    sta OAM+1,y
+right:
+    sta OAM+5,y
+    lda #Inset
+    sta OAM+3,y
+    clc
+    adc #8
+    sta OAM+7,y
+    lda $00
+    sta OAM,y
+    sta OAM+4,y
+next:
+    lda $00
+    clc
+    adc #18
+    sta $00
+    txa
+    sec
+    sbc #1
+    and #3
+    tax
+    bne member
+done:
+    jmp $BE94               ; Keep the original POW effects.
+.endproc
+
+.proc DrawObject
+    cpy #$3F
+    beq sleeping
+    lda $9A6E,y
+    jmp $9BB3
+sleeping:
+    lda $EF
+    bne exit
+    lda ObjectScreenX
+    sta $01
+    lda ObjectScreenY
+    sta $00
+    ldy $F4
+    lda Sleeper
+    asl
+    ora #$C0
+    sta OAM+1,y
+    sta OAM+5,y
+    lda #3
+    sta $03
+    lda #0
+    jsr $9D2D               ; Use the normal clipping and positioning code.
+    lda #$43
+    sta OAM-2,y             ; Y now points just past the two halves.
+    ldx $12
+    lda $EE
+    ora $A8,x               ; Stop snoring as soon as the lift starts.
+    bne exit
+    lda ObjectScreenY
+    cmp #16
+    bcc exit
+    lda FrameCounter
+    lsr
+    lsr
+    lsr
+    and #3
+    sta $00
+    lda ObjectScreenY
+    sec
+    sbc #13
+    sbc $00
+    sta OAM,y
+    lda #$C8
+    sta OAM+1,y
+    lda #1
+    sta OAM+2,y
+    lda ObjectScreenX
+    clc
+    adc #8
+    sta OAM+3,y
+exit:
+    rts
+.endproc
+DrawEnd:
+.assert DrawEnd <= $A000, error, "Drawing code exceeds free space"
+
+.include "sprites.inc"
+
+; Subspace title. Keep the logo, story alphabet and the original screen-clear timing.
+record PlayerBank, $9602, 2
+    .word TitleLayout
+; $3F10 mirrors $3F00, so the first sprite entry also sets the sky color.
+record PlayerBank, $9882, 17
+    .byte $01,$30,$11,$0F, $01,$30,$27,$0F
+    .byte $01,$27,$16,$0F, $01,$30,$16,$0F
+    .byte $01
+
+record PlayerBank, $AE60, TitleEnd - TitleLayout
+TitleLayout:
+    ; The last two rows contain the nametable's 64 attribute bytes.
+    .repeat 32, row
+        .dbyt $2000 + row*32
+        .byte 32
+        .incbin "title.nam", row*32, 32
+    .endrepeat
+    .byte 0
+TitleEnd:
+.assert TitleEnd <= $B900, error, "Title data exceeds unused bank space"
+
+; The logo uses $76/$77 between the two runs of new background tiles.
+ips CHR + $A220, $540
+    .incbin "title.chr", 0, $540
+ips CHR + $A780, $3A0
+    .incbin "title.chr", $540, $3A0
+
+; The title font has no exclamation mark. Use the blank tile beside its ellipsis dot.
+StoryBang = $CE
+ips CHR + $A000 + StoryBang*16, 8
+    .byte $38,$38,$38,$38,$10,$00,$38,$00
+
+.pushcharmap
+.repeat 26, letter
+    .charmap $41 + letter, $DA + letter
+    .charmap $61 + letter, $DA + letter
+.endrepeat
+.repeat 10, digit
+    .charmap $30 + digit, $D0 + digit
+.endrepeat
+.charmap ' ', $FB
+.charmap '.', $CF
+.charmap ',', $F7
+.charmap '!', StoryBang
+.charmap '?', $F5
+.charmap '-', $F4
+
+.macro storyLine text
+    .if .strlen(text) > 20
+        .error .sprintf("Story line exceeds 20 characters: %s", text)
+    .else
+        .byte text
+        .res 20 - .strlen(text), $FB
+    .endif
+.endmacro
+
+record PlayerBank, $98C9, 16*20
+    .include "story.inc"
+.assert * = $9A09, error, "Story page 2 must have eight lines"
+.popcharmap
+
+.byte "EOF"
