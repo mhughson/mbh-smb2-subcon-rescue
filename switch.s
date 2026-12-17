@@ -1,5 +1,5 @@
 ; Copyright (c) 2026 mbh-smb2 contributors
-; Super Mario Bros. 2 (USA), PRG0. Assemble directly to an IPS with cl65 -t none.
+; Super Mario Bros. 2 (USA), PRG0. Build the IPS with build.ps1 and cc65.
 
 .setcpu "6502"
 
@@ -577,7 +577,28 @@ DrawEnd:
 
 .include "sprites.inc"
 
-; Subspace title. Keep the logo, story alphabet and the original screen-clear timing.
+; Subspace title. The 8x8 overlays share its background CHR bank.
+TitleTimer = $7E8A
+TitleStarPosition = $7E8B
+TitleEyeTile = $B2
+TitleStarTile = $B3
+record PlayerBank, $9608, 3
+    jmp AnimateTitle
+record PlayerBank, $9A3D, 4
+    jsr ResetTitleStarPosition
+    nop
+record PlayerBank, $9A5F, 3
+    jsr InitTitleScene
+record PlayerBank, $9A88, 1
+    .byte $98
+record PlayerBank, $9C4F, 1
+    .byte $18
+; Clear the shifted logo without erasing the story header on later pages.
+record PlayerBank, $9AAD, 1
+    .byte $87
+record PlayerBank, $9ADF, 4
+    jsr NextTitleClearLine
+    nop
 record PlayerBank, $9602, 2
     .word TitleLayout
 ; $3F10 mirrors $3F00, so the first sprite entry also sets the sky color.
@@ -595,14 +616,99 @@ TitleLayout:
         .incbin "title.nam", row*32, 32
     .endrepeat
     .byte 0
+
+.proc ResetTitleStarPosition
+    lda #$FF
+    sta TitleStarPosition
+    ldy #7                 ; Replay the title entry's displaced initialization.
+    sty $01
+    rts
+.endproc
+
+.proc InitTitleScene
+    jsr $EC8A               ; ClearNametablesAndSprites
+    lda #0
+    sta TitleTimer
+    sta OAM+2
+    sta OAM+6
+    lda #205
+    sta OAM
+    lda #TitleEyeTile
+    sta OAM+1
+    lda #88
+    sta OAM+3
+    jsr NextTitleStarPosition
+    rts
+.endproc
+
+.proc AnimateTitle
+    inc TitleTimer
+    bne frame
+    jsr NextTitleStarPosition
+frame:
+    lda #$F8
+    sta OAM+4
+    lda TitleTimer
+    cmp #20
+    bcs wait
+    lsr
+    lsr
+    tax
+    lda TitleStarFrames,x
+    sta OAM+5
+    ldx TitleStarPosition
+    lda TitleStarY,x
+    sta OAM+4
+wait:
+    lda $11                ; Replay the title NMI helper's displaced instructions.
+    asl
+    jmp $960B
+.endproc
+TitleStarFrames:
+    .byte TitleStarTile, TitleStarTile+1, TitleStarTile+2, TitleStarTile+1, TitleStarTile
+TitleStarX:
+    .byte 184,64,216
+TitleStarY:
+    .byte 23,23,71
+TitleStarPositionCount = TitleStarY - TitleStarX
+.assert * - TitleStarY = TitleStarPositionCount, error, "Title star coordinate counts differ"
+
+.proc NextTitleStarPosition
+    ldx TitleStarPosition
+    inx
+    cpx #TitleStarPositionCount
+    bcc selected
+    ldx #0
+selected:
+    stx TitleStarPosition
+    lda TitleStarX,x
+    sta OAM+7
+    rts
+.endproc
+
+.proc NextTitleClearLine
+    lda $18                ; TitleScreenStoryTextIndex
+    bne story
+    lda #$A6
+    bne store
+story:
+    lda #$E6
+store:
+    sta $15                ; TitleScreenPPUAddrLo
+    rts
+.endproc
 TitleEnd:
 .assert TitleEnd <= $B900, error, "Title data exceeds unused bank space"
 
 ; The logo uses $76/$77 between the two runs of new background tiles.
 ips CHR + $A220, $540
     .incbin "title.chr", 0, $540
-ips CHR + $A780, $3A0
-    .incbin "title.chr", $540, $3A0
+ips CHR + $A780, TitleChrEnd - TitleChrStart
+TitleChrStart:
+    .incbin "title.chr", $540
+TitleChrEnd:
+.assert TitleChrEnd - TitleChrStart >= $3E0, error, "Missing title overlay tiles"
+.assert TitleChrEnd - TitleChrStart <= $560, error, "Title art overlaps the story font"
 
 ; The title font has no exclamation mark. Use the blank tile beside its ellipsis dot.
 StoryBang = $CE

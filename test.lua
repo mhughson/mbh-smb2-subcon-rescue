@@ -100,9 +100,133 @@ local function checkTeam(...)
     assert(not sprite(0xDF, 9), "Unexpected selection arrow beside the portraits")
 end
 
+local function checkTitle()
+    local outline = emu.getPixel(92, 206)
+    local skin = emu.getPixel(87, 208)
+    local white = emu.getPixel(67, 184)
+    assert(outline ~= skin and white ~= skin and white ~= outline, "Wrong title face colors")
+    for _, x in ipairs({89, 91}) do
+        for y = 207, 208 do
+            assert(emu.getPixel(x, y) == outline, "Missing Mario's title-screen eye")
+        end
+    end
+    for y = 206, 208 do
+        assert(emu.getPixel(88, y) == white, "Missing Mario's title-screen eye white")
+        assert(emu.getPixel(90, y) == skin, "Missing skin-colored strip between Mario's eyes")
+    end
+    for _, x in ipairs({89, 91}) do
+        assert(emu.getPixel(x, 206) == white, "Eye-white shape does not match the gameplay reference")
+    end
+    assert(emu.read(0x208B, emu.memType.nesPpuMemory) == 0, "Logo was not shifted up 16 pixels")
+    assert(emu.read(0x2268, emu.memType.nesPpuMemory) == 0x51, "Subtitle was not shifted up 16 pixels")
+    local copyright = 0x2000 + 23*32 + 7
+    assert(emu.read(copyright, emu.memType.nesPpuMemory) == 0xF8, "Missing title copyright symbol")
+    local notice = "2026 MATT HUGHSON"
+    for i = 1, #notice do
+        local char = notice:byte(i)
+        local tile
+        if char == 32 then
+            tile = 0xFB
+        elseif char >= 48 and char <= 57 then
+            tile = 0xD0 + char - 48
+        else
+            tile = 0xDA + char - 65
+        end
+        assert(emu.read(copyright+i, emu.memType.nesPpuMemory) == tile, "Wrong title copyright notice")
+    end
+    for _, column in ipairs({7, 24}) do
+        local attribute = emu.read(0x23C0 + (23//4)*8 + column//4, emu.memType.nesPpuMemory)
+        local palette = (attribute >> (((23 & 2) << 1) + (column & 2))) & 3
+        assert(emu.read(palette*4+1, emu.memType.nesPaletteRam) == 0x30, "Copyright notice should be white")
+    end
+    for _, column in ipairs({6, 24}) do
+        for _, row in ipairs({18, 20}) do
+            local attribute = emu.read(0x23C0 + (row//4)*8 + column//4, emu.memType.nesPpuMemory)
+            local palette = (attribute >> (((row & 2) << 1) + (column & 2))) & 3
+            assert(emu.read(palette*4+2, emu.memType.nesPaletteRam) == 0x16, "Title heart should be red in both halves")
+        end
+    end
+    for _, trunk in ipairs({{238, 120, 56}, {222, 168, 40}}) do
+        for y = trunk[2], trunk[2]+trunk[3]-1 do
+            for x = trunk[1], trunk[1]+3 do
+                assert(emu.getPixel(x, y) == outline, "Gap in a right-side palm trunk")
+            end
+        end
+    end
+    for _, face in ipairs({{148, 218}, {168, 221}, {188, 219}}) do
+        for y = face[2], face[2]+1 do
+            for x = face[1], face[1]+7 do
+                assert(emu.getPixel(x, y) == outline, "Title sleeper face should be black")
+            end
+        end
+    end
+    local positions = {{184, 24}, {64, 24}, {216, 72}}
+    local visible, bursts, shapes, seen = 0, 0, {}, {}
+    local previous, lastPosition
+    for _ = 1, 768 do
+        local pixels, position = 0, nil
+        for i, spot in ipairs(positions) do
+            local count = 0
+            for y = spot[2], spot[2]+7 do
+                for x = spot[1], spot[1]+7 do
+                    if emu.getPixel(x, y) == white then count = count + 1 end
+                end
+            end
+            if count > 0 then
+                assert(not position, "More than one title star is twinkling")
+                pixels, position = count, i
+            end
+        end
+        shapes[pixels] = true
+        if position then
+            visible = visible + 1
+            seen[position] = true
+            if previous then
+                assert(position == previous, "Title star moved during a twinkle")
+            else
+                assert(position ~= lastPosition, "Title star repeated its previous position")
+                lastPosition = position
+                bursts = bursts + 1
+            end
+        end
+        previous = position
+        play(1)
+    end
+    assert(visible == 60 and bursts == 3 and seen[1] and seen[2] and seen[3] and
+        shapes[0] and shapes[5] and shapes[9] and shapes[17],
+        "Expected unchanged twinkle timing and animation at three different positions")
+end
+
+local function checkStoryPages()
+    local function page(first, last)
+        for _ = 1, 1200 do
+            if ram(0x18) >= first and ram(0x18) <= last then
+                play(2)
+                return
+            end
+            play(1)
+        end
+        error("Timed out waiting for title story page " .. first)
+    end
+    for _, indices in ipairs({{1, 8}, {10, 17}}) do
+        page(indices[1], indices[2])
+        assert(emu.read(0x208B, emu.memType.nesPpuMemory) == 0xFB, "Shifted logo was not cleared for the story")
+        local heading = "STORY"
+        for i = 1, #heading do
+            assert(emu.read(0x20AD+i, emu.memType.nesPpuMemory) == 0xDA + heading:byte(i) - 65,
+                "Story heading was erased")
+        end
+    end
+    page(0, 0)
+    play(99)
+    assert(emu.read(0x208B, emu.memType.nesPpuMemory) == 0, "Shifted title did not return after the story")
+end
+
 local function reachPotion()
     play(99)
     titleSky = emu.read(0, emu.memType.nesPaletteRam)
+    checkTitle()
+    checkStoryPages()
     play(1, {start=true})
     -- Never press A at a character picker.
     waitFor(0x4AE, 1)
@@ -367,7 +491,7 @@ emu.addEventCallback(function()
         print("FAIL: " .. buttons)
         emu.stop(1)
     elseif coroutine.status(run) == "dead" then
-        print("PASS: Subcon Rescue - title sky, sleepers, portraits, palettes, roster, sizes, Select, damage, hearts and world starts")
+        print("PASS: Subcon Rescue - title layout, eye whites, twinkle, hearts, palms, story, copyright, sky, sleepers, portraits, palettes, roster, sizes, Select, damage, hearts and world starts")
         emu.stop(0)
     else
         emu.setInput(buttons, 0)
