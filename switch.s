@@ -16,16 +16,22 @@ Pose             = $C7
 Pressed          = $F5
 Held             = $F7
 OAM              = $0200
+PlayerOAM        = OAM+$20
+PlayerScreenX    = $0428
 ObjectScreenX    = $0429
+PlayerScreenYHi  = $042A
+PlayerScreenY    = $042B
 ObjectScreenY    = $042C
 AreaReady        = $04AE
 Health           = $04C2
 SkyFlashTimer    = $04C6
 FloatTimer       = $04C9
+GameMode         = $04EC
 PickedUp         = $04FB
 Stats            = $0546
 FloatLength      = $0553
 RandomValue      = $05AE
+AreaTransition   = $0627
 Palette          = $0637
 MappedBank       = $06F2
 PlayerSize       = $06F6
@@ -38,6 +44,9 @@ FallenCount      = $7E84
 Sleeper          = $7E85
 SavedSprites     = $7E86
 Candidates       = $7E87    ; Up to three undiscovered teammates
+SwitchTarget     = $7E8C    ; Character ID + 1, or zero when not switching
+PendingHearts    = $7E8D
+PlayerEyeSlot    = $7E8E
 CarryHeight      = $7F00
 
 SelectButton     = $20
@@ -52,6 +61,7 @@ CarryTable       = $8000     ; ObjectBank
 StatOffsets      = $83C9     ; StatsBank
 StatTable        = $83CD
 ColorTable       = $8429
+WaitForNMI       = $EAAB
 LoadCharacterCHR = $FE33
 MapBank          = $FF85
 
@@ -93,6 +103,16 @@ record PlayerBank, $8CBF, 4
     jsr ClearJumpInput
     nop
 
+; Only the horizontal, vertical and Subspace/jar gameplay loops wait for a switch.
+record FixedBank, $E491, 3
+    jsr WaitForGameplay
+record FixedBank, $E4E5, 3
+    jsr WaitForGameplay
+record FixedBank, $E609, 3
+    jsr WaitForGameplay
+record FixedBank, $F39D, 3
+    jsr PlacePlayerEyes
+
 ; Both damage paths already checked invulnerability and branched to the
 ; normal death sequence on the last hit. Replace the surviving HP store.
 record PlayerBank, $BACB, 3
@@ -106,7 +126,7 @@ record FixedBank, $F71A, 3
 record ObjectBank, $90A1, 3
     jmp Recruit
 record ObjectBank, $B7F8, 3
-    jmp Revive
+    jmp QueueHeart
 record ObjectBank, $9BB0, 3
     jmp DrawObject
 record ObjectBank, $BE55, 3
@@ -133,6 +153,8 @@ record FixedBank, $FB36, FixedEnd - StartWorld
     sta Team+3
     lda #0
     sta FallenCount
+    sta SwitchTarget
+    sta PendingHearts
     sta Character
     sta Team
     sta PickedUp
@@ -195,8 +217,12 @@ skip:
     ldx Character
     sta Team,x
     lda Health
+    bne survivor
+    sta SwitchTarget        ; A fatal hit or pit overrides a simultaneous switch.
+    sta PendingHearts
     beq done
-    jsr NextCharacter
+survivor:
+    jsr QueueNextCharacter
 done:
     pla
     tay
@@ -215,7 +241,7 @@ done:
     lda PlayerState
     cmp #Lifting + 1
     bcs resume
-    jmp NextCharacter
+    jmp QueueNextCharacter
 resume:
     rts
 .endproc
@@ -228,7 +254,7 @@ resume:
     rts
 .endproc
 
-.proc NextCharacter
+.proc QueueNextCharacter
     ; IDs run backwards in menu order: Mario 0, Luigi 3, Toad 2, Princess 1.
     ldx Character
 search:
@@ -240,6 +266,61 @@ check:
     beq alone
     lda Team,x
     bne search
+    inx
+    stx SwitchTarget
+alone:
+    rts
+.endproc
+
+.proc PlacePlayerEyes
+    sta OAM,y               ; The eye whites use a different free slot each frame.
+    sty PlayerEyeSlot
+    rts
+.endproc
+
+.proc WaitForGameplay
+    lda SwitchTarget
+    ora PendingHearts
+    bne smoke
+    jmp WaitForNMI
+smoke:
+    ; Hold the completed scene. NMIs still transfer sprites, poll input and play audio.
+    ldy #0
+frame:
+    tya
+    and #$FE
+    clc
+    adc #$34                ; Potion-door tiles $34/$36/$38/$3A, two frames each.
+    sta PlayerOAM+1
+    sta PlayerOAM+5
+    sta PlayerOAM+9
+    sta PlayerOAM+13
+    jsr WaitForNMI
+    iny
+    cpy #8
+    beq FinishTeamChange
+    dec FrameCounter        ; All eight waits share a single gameplay tick.
+    jmp frame
+.endproc
+
+.proc FinishTeamChange
+    ldx SwitchTarget
+    beq hearts
+    lda #0
+    sta SwitchTarget
+    dex
+    jsr ActivateCharacter
+hearts:
+    lda PendingHearts
+    beq done
+    dec PendingHearts
+    jsr Revive
+    jmp hearts
+done:
+    rts
+.endproc
+
+.proc ActivateCharacter
     stx Character
     lda MappedBank
     pha
@@ -304,7 +385,29 @@ airborne:
 setFloat:
     sta FloatTimer
     jmp RefreshPlayer
-alone:
+.endproc
+
+.proc Revive
+    lda Health
+    beq done
+    lda FallenCount
+    beq done
+    txa
+    pha
+    ldx #3
+shift:
+    lda Team,x
+    bmi skip
+    beq skip
+    dec Team,x
+skip:
+    dex
+    bpl shift
+    dec FallenCount
+    jsr CountTeam
+    pla
+    tax
+done:
     rts
 .endproc
 FixedEnd:
@@ -404,33 +507,74 @@ record ObjectBank, $BEB0, ObjectEnd - Recruit
     jsr CountTeam
     jmp jingle
 returning:
-    jsr Revive
+    jsr Revive              ; Subspace rescues already have a pickup animation.
 jingle:
     ldx $12
     jmp $90A7
 .endproc
 
-.proc Revive
+.proc QueueHeart
     lda Health
     beq done
-    lda FallenCount
-    beq done
-    txa
-    pha
-    ldx #3
-shift:
-    lda Team,x
-    bmi skip
-    beq skip
-    dec Team,x
-skip:
-    dex
-    bpl shift
-    dec FallenCount
-    jsr CountTeam
-    pla
-    tax
+    lda PendingHearts
+    cmp FallenCount
+    bcs done
+    inc PendingHearts
 done:
+    rts
+.endproc
+
+.proc PrepareSmoke
+    ; Level exits bypass the gameplay wait. Don't carry a pending change across them.
+    lda GameMode
+    ora AreaTransition
+    beq draw
+    jmp FinishTeamChange
+draw:
+    lda PlayerOAM
+    cmp #$F8                ; No eyes were drawn during a damage blink.
+    beq position
+    ldy PlayerEyeSlot
+    lda #$F8
+    sta OAM,y
+position:
+    lda PlayerScreenX
+    sta PlayerOAM+3
+    sta PlayerOAM+11
+    clc
+    adc #8
+    sta PlayerOAM+7
+    sta PlayerOAM+15
+    lda #1
+    sta PlayerOAM+2
+    sta PlayerOAM+10
+    ora #$40
+    sta PlayerOAM+6
+    sta PlayerOAM+14
+
+    ldx PlayerScreenYHi
+    lda PlayerScreenY
+    jsr clip
+    sta PlayerOAM
+    sta PlayerOAM+4
+    lda PlayerScreenY
+    clc
+    adc #16
+    bcc lower
+    inx
+lower:
+    jsr clip
+    sta PlayerOAM+8
+    sta PlayerOAM+12
+    rts
+clip:
+    cpx #0
+    bne hidden
+    cmp #$F0
+    bcc visible
+hidden:
+    lda #$F0                ; Offscreen, but not a free ($F8) slot for DrawTeam.
+visible:
     rts
 .endproc
 
@@ -444,6 +588,11 @@ EmptySlot = $5E
 
 .proc DrawTeam
     Inset = 16
+    lda SwitchTarget
+    ora PendingHearts
+    beq roster
+    jsr PrepareSmoke        ; Reserve the player slots before allocating HUD sprites.
+roster:
     lda Health
     beq done                ; Hearts cannot revive anyone after the last hit.
     lda #(Inset - 1)        ; NES sprites appear one scanline below their OAM Y.

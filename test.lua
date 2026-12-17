@@ -13,9 +13,47 @@ end
 local function prg(offset)
     return emu.read(offset, emu.memType.nesPrgRom)
 end
+local function oam(offset)
+    return emu.read(offset, emu.memType.nesSpriteRam)
+end
 
 local function play(frames, buttons)
     for _ = 1, frames do coroutine.yield(buttons or {}) end
+end
+
+local function uninterrupted(frames, buttons)
+    local start = ram(0x10)
+    play(frames, buttons)
+    assert((ram(0x10) - start) % 256 == frames, "Unexpected team-change pause")
+end
+
+local function playChange(frames, buttons)
+    local active, size = ram(0x8F), ram(0x6F6)
+    play(1, buttons)
+    local tick, x, y = ram(0x10), ram(0x428), ram(0x42B)
+    local enemyX, enemyY = ram(0x2C), ram(0x36)
+    for age = 0, 7 do
+        assert(ram(0x10) == tick and ram(0x428) == x and ram(0x42B) == y
+            and ram(0x2C) == enemyX and ram(0x36) == enemyY, "Gameplay moved during the puff")
+        assert(ram(0x8F) == active and ram(0x6F6) == size, "Player changed before the puff finished")
+        -- inputPolled runs before sprite DMA. Inspect the displayed frame at the next poll.
+        play(1, frames > 1 and buttons)
+        for part = 0, 3 do
+            local o = 0x20 + part*4
+            assert(oam(o) == y + (part//2)*16 and oam(o+3) == x + (part%2)*8,
+                "Switch smoke is not over the player")
+            assert(oam(o+1) == 0x34 + (age//2)*2 and oam(o+2) == 1 + (part%2)*0x40,
+                "Expected the animated potion-door puff instead of the player")
+        end
+        for o = 0, 0xFC, 4 do
+            if oam(o) < 240 and (oam(o+3) == x or oam(o+3) == x+8) then
+                local tile = oam(o+1)
+                assert(tile ~= 0xD5 and tile ~= 0xD7 and tile ~= 0xD9, "Player eyes visible through smoke")
+            end
+        end
+    end
+    assert((ram(0x10) - tick) % 256 == 1, "Gameplay did not resume after eight frames")
+    if frames > 2 then uninterrupted(frames-2, buttons) end
 end
 
 local function waitFor(address, value)
@@ -103,7 +141,8 @@ end
 local function checkTitle()
     local outline = emu.getPixel(92, 206)
     local skin = emu.getPixel(87, 208)
-    local white = emu.getPixel(67, 184)
+    local creditRow = 22
+    local white = emu.getPixel(67, creditRow*8)
     assert(outline ~= skin and white ~= skin and white ~= outline, "Wrong title face colors")
     for _, x in ipairs({89, 91}) do
         for y = 207, 208 do
@@ -119,7 +158,7 @@ local function checkTitle()
     end
     assert(emu.read(0x208B, emu.memType.nesPpuMemory) == 0, "Logo was not shifted up 16 pixels")
     assert(emu.read(0x2268, emu.memType.nesPpuMemory) == 0x51, "Subtitle was not shifted up 16 pixels")
-    local copyright = 0x2000 + 23*32 + 7
+    local copyright = 0x2000 + creditRow*32 + 7
     assert(emu.read(copyright, emu.memType.nesPpuMemory) == 0xF8, "Missing title copyright symbol")
     local notice = "2026 MATT HUGHSON"
     for i = 1, #notice do
@@ -135,8 +174,8 @@ local function checkTitle()
         assert(emu.read(copyright+i, emu.memType.nesPpuMemory) == tile, "Wrong title copyright notice")
     end
     for _, column in ipairs({7, 24}) do
-        local attribute = emu.read(0x23C0 + (23//4)*8 + column//4, emu.memType.nesPpuMemory)
-        local palette = (attribute >> (((23 & 2) << 1) + (column & 2))) & 3
+        local attribute = emu.read(0x23C0 + (creditRow//4)*8 + column//4, emu.memType.nesPpuMemory)
+        local palette = (attribute >> (((creditRow & 2) << 1) + (column & 2))) & 3
         assert(emu.read(palette*4+1, emu.memType.nesPaletteRam) == 0x30, "Copyright notice should be white")
     end
     for _, column in ipairs({6, 24}) do
@@ -232,7 +271,7 @@ local function reachPotion()
     waitFor(0x4AE, 1)
     waitFor(0x41B, 0)
     play(5)
-    play(5, {select=true})
+    uninterrupted(5, {select=true})
     checkTeam(mario)
     waitFor(0x99, 0)
     play(10)
@@ -283,13 +322,13 @@ local function visit(expectSleeper, marker, teammate)
     if teammate then
         play(2)
         assert(ram(0x50) == 2, "Did not start lifting")
-        play(1, {select=true})
-        play(41)
+        playChange(1, {select=true})
+        play(40)
         checkTeam(teammate, mario)
         local itemY = 0x33 + ram(0x42D)
         local carryY = ram(itemY)
-        play(1, {select=true})
-        play(5)
+        playChange(1, {select=true})
+        play(4)
         checkTeam(mario, teammate)
         assert(ram(itemY) ~= carryY, "Carried item did not follow the new character")
     else
@@ -328,12 +367,12 @@ local function visit(expectSleeper, marker, teammate)
         play(10)
         local before = ram(0x4C2)
         play(1, {b=true})
-        play(48)
+        uninterrupted(48)
         assert(ram(0x4C2) == before + 16 and ram(0x9C) == 0, "Lift failed to recruit")
         discovered[sleeper] = true
         if not marker then
             checkTeam(mario, sleeper)
-            play(9, {select=true})
+            playChange(9, {select=true})
             checkTeam(sleeper, mario)
         end
         play(34, {left=true})
@@ -356,12 +395,12 @@ local function hit()
     put(0x18, ram(0x14))
     put(0x36, ram(0x32) + 16)
     put(0x22, ram(0x1E))
-    play(1)
+    playChange(1)
     for addr, value in pairs(original) do put(addr, value) end
-    play(4)
+    play(3)
 end
 
-local function heart()
+local function heart(wasted)
     -- Place a heart in object slot 0. Neither HP nor the roster is written by the test.
     put(0x51, 1)
     put(0x90, 0)
@@ -373,16 +412,16 @@ local function heart()
     put(0x46E, 7)
     put(0x489, 0)
     put(0x441, 255)
-    play(6)
+    if wasted then uninterrupted(6) else playChange(6) end
     assert(ram(0x51) == 0, "Heart did not collide")
 end
 
-local function spikes()
+local function spikes(fatal)
     local floor = 0x6000 + ram(0x14)*240 + math.floor((ram(0x32)+32)/16)*16 + math.floor(ram(0x28)/16)
     local left, right = ram(floor), ram(floor+1)
     put(floor, 0x1A)
     put(floor+1, 0x1A)
-    play(6)
+    if fatal then uninterrupted(6) else playChange(6) end
     put(floor, left)
     put(floor+1, right)
 end
@@ -392,12 +431,12 @@ local function test()
     local first = visit(true)
     checkTeam(first, mario)
     hit()
-    play(12, {select=true})
+    uninterrupted(12, {select=true})
     checkTeam(mario)
     play(30)
     heart()
     checkTeam(mario, first)
-    heart()
+    heart(true)
     checkTeam(mario, first)
 
     visit(false, 0x41) -- The first mushroom spot was already consumed.
@@ -409,14 +448,14 @@ local function test()
     checkTeam(mario, luigi, toad, princess)
     put(0x4FC, 0)
     visit(false, 0x42)
-    play(8, {select=true})
+    playChange(8, {select=true})
     checkTeam(luigi, toad, princess, mario)
 
     hit()
     checkTeam(toad, princess, mario)
     waitFor(0x85, 0)
-    play(1, {select=true})
-    play(4)
+    playChange(1, {select=true})
+    play(3)
     checkTeam(princess, mario, toad)
     hit()
     checkTeam(mario, toad)
@@ -433,7 +472,7 @@ local function test()
 
     -- Take the normal end-of-stage and end-of-world paths, without playing the boss.
     for _ = 1, 3 do
-        play(2, {select=true})
+        playChange(2, {select=true})
         play(5)
     end
     for page = 0, 9 do
@@ -454,15 +493,15 @@ local function test()
 
     play(66, {down=true})
     assert(ram(0x4CA) == 60, "Jump was not charged")
-    play(25, {select=true, a=true})
+    playChange(25, {select=true, a=true})
     checkTeam(toad, princess, mario, luigi)
     play(3, {a=true})
-    play(10, {select=true, a=true})
+    playChange(10, {select=true, a=true})
     checkTeam(princess, mario, luigi, toad)
     assert(ram(0x4C9) > 0, "Princess could not float")
     play(2, {a=true})
-    play(1, {select=true, a=true})
-    play(65)
+    playChange(1, {select=true, a=true})
+    play(64)
     assert(ram(0x4C9) == 0, "Mario inherited Princess's float")
     checkTeam(mario, luigi, toad, princess)
     spikes()
@@ -476,7 +515,7 @@ local function test()
     discovered = {[mario]=true}
     checkTeam(mario)
     local lives = ram(0x4ED)
-    spikes()
+    spikes(true)
     assert(ram(0x50) == 7 and ram(0x4C2) == 0, "Last hit did not end the life")
     checkTeam()
     play(440)
@@ -491,7 +530,7 @@ emu.addEventCallback(function()
         print("FAIL: " .. buttons)
         emu.stop(1)
     elseif coroutine.status(run) == "dead" then
-        print("PASS: Subcon Rescue - title layout, eye whites, twinkle, hearts, palms, story, copyright, sky, sleepers, portraits, palettes, roster, sizes, Select, damage, hearts and world starts")
+        print("PASS: Subcon Rescue - title layout, eye whites, twinkle, hearts, palms, story, copyright, sky, sleepers, portraits, palettes, roster, sizes, switch smoke, Select, damage, hearts and world starts")
         emu.stop(0)
     else
         emu.setInput(buttons, 0)

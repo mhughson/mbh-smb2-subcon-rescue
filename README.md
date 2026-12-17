@@ -5,9 +5,9 @@ Your team is your health. Each world starts with **Small Mario** and no characte
 The **SUBCON RESCUE** title screen shows Mario at a potion door under a moonlit Subspace sky, with an occasional twinkling star that cycles through different positions. Wait to read the story, or press **Start** to skip it.
 
 - **Rescue:** Use a potion to enter Subspace near a former mushroom spot. Jump onto the sleeping character and press **B** to lift them. The game randomly chooses from teammates you haven't found yet. Once everyone has been found, an unused spot can bring back the first teammate lost. No duplicates appear when the team is full.
-- **Switch:** Tap **Select** on controller 1 to cycle through living teammates. Holding Select switches only once.
+- **Switch:** Tap **Select** on controller 1 to cycle through living teammates. Holding Select switches only once. A switch, a nonfatal hit or a heart revival pauses gameplay for eight frames while the potion-door smoke covers the player. Subspace rescues keep their normal pickup animation without the pause.
 - **Team HUD:** The portraits start 16 pixels from the top and left edges, in fixed positions for Mario, Luigi, Toad and Princess Peach. The active portrait uses the player's colors. Rescued teammates use the level's second enemy palette (usually gray). A slot stays blank until you rescue that character. An empty ring means a heart can bring a fallen teammate back.
-- **Damage:** A hit removes the active character and switches to the next survivor. With one survivor you're **Small**; with two or more you're **Big**. A heart restores one fallen teammate in the order they were lost. It can't unlock a new character.
+- **Damage:** A hit removes the active character and switches to the next survivor. With one survivor you're **Small**; with two or more you're **Big**. A heart restores one fallen teammate in the order they were lost, without changing the active character. It can't unlock a new character.
 - **Restart:** Losing the last character or falling into a pit costs a life. You restart at the checkpoint as Small Mario, with the stage's rescue spots available again. Extra-life mushrooms are unchanged.
 
 ## Play
@@ -45,6 +45,6 @@ With Mesen 2 on PATH, run the game test:
 Mesen.exe --testRunner --enableStdout --timeout=60 .\test.lua '.\Super Mario Bros. 2 Subcon Rescue.nes' | Out-Host
 ```
 
-The Mesen test checks the shifted title layout, eye whites, intermittent twinkle, red hearts, connected palm trunks, copyright and story-page transitions. It compares the title sky to Subspace and plays through the first rescue with controller inputs alone, then stages extra pickups, collisions, hazards and level exits in RAM to check the remaining characters, revival order, form changes and restarts. Look for `PASS: Subcon Rescue`.
+The Mesen test checks the shifted title layout, eye whites, intermittent twinkle, red hearts, connected palm trunks, copyright and story-page transitions. It compares the title sky to Subspace and plays through the first rescue with controller inputs alone, then stages extra pickups, collisions, hazards and level exits in RAM to check the remaining characters, eight-frame smoke transitions, revival order, form changes and restarts. Look for `PASS: Subcon Rescue`.
 
 The [US disassembly](https://github.com/Xkeeper0/smb2/tree/b73415e1953d7fdffd4957d5fb43fa7a13844c1c) was the address reference. The patch uses the cartridge's original character tables and graphics.
