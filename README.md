@@ -16,6 +16,12 @@ Use the headered **Super Mario Bros. 2 (USA), PRG0** ROM (262,160 bytes). Both i
 
 Place `Super Mario Bros. 2 (USA).nes` beside `smb2-subcon-rescue.ips` and run `.\apply.ps1` in PowerShell. It writes `Super Mario Bros. 2 Subcon Rescue.nes` next to it, preserving the header and leaving the original unchanged. A checksum mismatch produces a warning but still applies the patch; the result may not work. Incompatible ROM headers and sizes are still rejected. Open the generated copy in an NES emulator and start a new game rather than loading an older save state. Alternatively, apply the IPS to a clean copy of the matching ROM. Share the IPS, not the ROM.
 
+## Replay
+
+Open the patched ROM in Mesen CE 2.2.1, then choose **Tools > Movies > Play** and select [playthrough.mmo](./playthrough.mmo). The movie starts from power-on and contains controller inputs, not a ROM or save state. Use the patch from the same revision as the movie; gameplay timing changes can throw it out of sync.
+
+If a change breaks playback, see [Repairing or recording a playthrough](./REPLAY.md) for how to find the first desync, reuse working inputs, or plan and verify a new run.
+
 ## Build and test
 
 To edit the opening, change the quoted lines in [story.inc](./story.inc) and rebuild. Each page has eight lines of up to 20 characters, including spaces. The blank line and Start prompt count as the last two lines of page 2.
