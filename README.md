@@ -26,7 +26,7 @@ If a change breaks playback, see [Repairing or recording a playthrough](./REPLAY
 
 To edit the opening, change the quoted lines in [story.inc](./story.inc) and rebuild. Each page has eight lines of up to 20 characters, including spaces. The blank line and Start prompt count as the last two lines of page 2.
 
-The title art uses a standard 1 KiB NES nametable with attributes ([title.nam](./title.nam)). [title.chr](./title.chr) holds the new 8x8 tiles for slots `$22-$75` and `$78` onward, including the eye-white overlay, twinkle frames and repaired palm composites. The game's logo and story font are retained.
+The title art uses a standard 1 KiB NES nametable with attributes ([title.nam](./title.nam)). Mario uses background palette 2 (`$22 $17 $06 $0F`); the entire potion door, including its base, shares palette 3 with the hearts. [title.chr](./title.chr) holds the new 8x8 tiles for slots `$22-$75` and `$78` onward, including the eye-white overlay, twinkle frames and repaired palm composites. The game's logo and story font are retained.
 
 The IPS is generated from [switch.s](./switch.s), its includes and the artwork, not edited by hand. Keep the original ROM in this directory with the filename above. With cc65 on PATH, or unpacked at `.tools\cc65` so that `.tools\cc65\bin\cl65.exe` exists, run [build.ps1](./build.ps1), then apply the result:
 

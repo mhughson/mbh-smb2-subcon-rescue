@@ -138,12 +138,25 @@ local function checkTeam(...)
     assert(not sprite(0xDF, 9), "Unexpected selection arrow beside the portraits")
 end
 
+local function titlePalette(column, row)
+    local attribute = emu.read(0x23C0 + (row//4)*8 + column//4, emu.memType.nesPpuMemory)
+    return (attribute >> (((row & 2) << 1) + (column & 2))) & 3
+end
+
 local function checkTitle()
     local outline = emu.getPixel(92, 206)
     local skin = emu.getPixel(87, 208)
     local creditRow = 22
     local white = emu.getPixel(67, creditRow*8)
     assert(outline ~= skin and white ~= skin and white ~= outline, "Wrong title face colors")
+    for i, color in ipairs({0x22, 0x17, 0x06, 0x0F}) do
+        assert(emu.read(0x08 + i - 1, emu.memType.nesPaletteRam) == color, "Wrong title Mario palette")
+    end
+    for row = 24, 28, 2 do
+        assert(titlePalette(10, row) == 2, "Title Mario should use palette 2")
+        assert(titlePalette(15, row) == 3 and titlePalette(16, row) == 3,
+            "Both halves of the title door should use palette 3 down to the base")
+    end
     for _, x in ipairs({89, 91}) do
         for y = 207, 208 do
             assert(emu.getPixel(x, y) == outline, "Missing Mario's title-screen eye")
@@ -174,14 +187,12 @@ local function checkTitle()
         assert(emu.read(copyright+i, emu.memType.nesPpuMemory) == tile, "Wrong title copyright notice")
     end
     for _, column in ipairs({7, 24}) do
-        local attribute = emu.read(0x23C0 + (creditRow//4)*8 + column//4, emu.memType.nesPpuMemory)
-        local palette = (attribute >> (((creditRow & 2) << 1) + (column & 2))) & 3
+        local palette = titlePalette(column, creditRow)
         assert(emu.read(palette*4+1, emu.memType.nesPaletteRam) == 0x30, "Copyright notice should be white")
     end
     for _, column in ipairs({6, 24}) do
         for _, row in ipairs({18, 20}) do
-            local attribute = emu.read(0x23C0 + (row//4)*8 + column//4, emu.memType.nesPpuMemory)
-            local palette = (attribute >> (((row & 2) << 1) + (column & 2))) & 3
+            local palette = titlePalette(column, row)
             assert(emu.read(palette*4+2, emu.memType.nesPaletteRam) == 0x16, "Title heart should be red in both halves")
         end
     end

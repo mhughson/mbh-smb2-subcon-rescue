@@ -753,7 +753,7 @@ record PlayerBank, $9602, 2
 ; $3F10 mirrors $3F00, so the first sprite entry also sets the sky color.
 record PlayerBank, $9882, 17
     .byte $01,$30,$11,$0F, $01,$30,$27,$0F
-    .byte $01,$27,$16,$0F, $01,$30,$16,$0F
+    .byte $22,$17,$06,$0F, $01,$30,$16,$0F
     .byte $01
 
 record PlayerBank, $AE60, TitleEnd - TitleLayout
